@@ -1,11 +1,8 @@
-import { randomUUID } from 'node:crypto'
-import { Router } from 'express'
-import { DeleteObjectCommand, HeadObjectCommand, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3'
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
+import { randomUUID, createHmac } from 'node:crypto'
+import express, { Router } from 'express'
 import { pool } from '../db.js'
 import { authenticate } from '../auth.js'
 import { ApiError } from '../errors.js'
-import { s3, s3Presign, storageBucket } from '../storage.js'
 
 export const filesRouter = Router({ mergeParams: true })
 filesRouter.use(authenticate)
@@ -17,6 +14,13 @@ const ACCEPTED = new Map([
   ['image/png', 'image'], ['image/jpeg', 'image'], ['image/webp', 'image'],
 ])
 const MAX_BYTES = 50 * 1024 * 1024
+const MIME_BY_TYPE = { pdf:'application/pdf', docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document', pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation' }
+const signedContentUrl = (id) => {
+  const expires = Math.floor(Date.now() / 1000) + 300
+  const signature = createHmac('sha256', process.env.ACCESS_TOKEN_SECRET).update(`${id}:${expires}`).digest('hex')
+  const base = (process.env.API_PUBLIC_URL || 'http://localhost:8010').replace(/\/$/, '')
+  return `${base}/api/v1/public/files/${id}?expires=${expires}&signature=${signature}`
+}
 
 filesRouter.get('/', async (req, res, next) => {
   try {
@@ -51,39 +55,40 @@ filesRouter.post('/upload', async (req, res, next) => {
     if (!owned[0]) throw new ApiError(404, 'unit_not_found', 'Unit not found.')
 
     const fileId = randomUUID()
-    const objectKey = `${req.auth.sub}/${unitId}/${fileId}`
-    const uploadUrl = await getSignedUrl(s3Presign, new PutObjectCommand({
-      Bucket: storageBucket, Key: objectKey, ContentType: contentType,
-    }), { expiresIn: 600 })
     const { rows } = await pool.query(
-      `INSERT INTO files (id, unit_id, uploader_id, file_type, storage_key, original_filename, byte_size)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO files (id, unit_id, uploader_id, file_type, original_filename, byte_size)
+       VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING id, unit_id, uploader_id, file_type, original_filename, ingestion_status, byte_size, created_at`,
-      [fileId, unitId, req.auth.sub, fileType, objectKey, filename.trim(), byteSize],
+      [fileId, unitId, req.auth.sub, fileType, filename.trim(), byteSize],
     )
-    res.status(201).json({ file: rows[0], uploadUrl, method: 'PUT', expiresIn: 600 })
+    res.status(201).json({ file: rows[0], uploadUrl: `/files/${fileId}/content`, method: 'PUT' })
   } catch (error) { next(error) }
+})
+
+filesRouter.put('/:fileId/content', express.raw({ type: () => true, limit: MAX_BYTES }), async (req,res,next) => {
+  try {
+    const { rows } = await pool.query(`SELECT f.* FROM files f JOIN units u ON u.id=f.unit_id WHERE f.id=$1 AND f.uploader_id=$2 AND u.owner_id=$2`, [req.params.fileId, req.auth.sub])
+    const file = rows[0]
+    if (!file) throw new ApiError(404, 'file_not_found', 'File not found.')
+    const buffer = req.body
+    if (!Buffer.isBuffer(buffer) || buffer.length !== Number(file.byte_size)) throw new ApiError(400, 'upload_size_mismatch', 'Uploaded file size does not match the requested size.')
+    const expected = MIME_BY_TYPE[file.file_type]
+    if ((expected && req.get('content-type') !== expected) || (file.file_type === 'image' && !['image/png','image/jpeg','image/webp'].includes(req.get('content-type')))) throw new ApiError(400, 'upload_type_mismatch', 'Uploaded file type does not match the selected file type.')
+    await pool.query(`UPDATE files SET content=$2, content_type=$3, storage_key=NULL, ingestion_status='pending' WHERE id=$1`, [file.id, buffer, req.get('content-type')])
+    res.status(204).end()
+  } catch(error) { next(error) }
 })
 
 filesRouter.post('/:fileId/complete', async (req, res, next) => {
   try {
     const { rows } = await pool.query(
-      `SELECT f.* FROM files f JOIN units u ON u.id = f.unit_id
+      `SELECT f.id, f.file_type, f.byte_size, (f.content IS NOT NULL) AS has_content, octet_length(f.content) AS content_size FROM files f JOIN units u ON u.id = f.unit_id
        WHERE f.id = $1 AND f.uploader_id = $2 AND u.owner_id = $2`, [req.params.fileId, req.auth.sub],
     )
     const file = rows[0]
     if (!file) throw new ApiError(404, 'file_not_found', 'File not found.')
-    const head = await s3.send(new HeadObjectCommand({ Bucket: storageBucket, Key: file.storage_key }))
-    if (Number(head.ContentLength) !== Number(file.byte_size)) {
+    if (!file.has_content || Number(file.content_size) !== Number(file.byte_size)) {
       throw new ApiError(400, 'upload_size_mismatch', 'Uploaded file size does not match the requested size.')
-    }
-    const expectedTypes = { pdf:'application/pdf', docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation' }
-    if (expectedTypes[file.file_type] && head.ContentType !== expectedTypes[file.file_type]) {
-      throw new ApiError(400, 'upload_type_mismatch', 'Uploaded file type does not match the selected file type.')
-    }
-    if (file.file_type === 'image' && !['image/png','image/jpeg','image/webp'].includes(head.ContentType)) {
-      throw new ApiError(400, 'upload_type_mismatch', 'Uploaded image type is not supported.')
     }
     await pool.query(
       `UPDATE files SET ingestion_status = 'pending' WHERE id = $1`, [file.id],
@@ -99,27 +104,23 @@ filesRouter.post('/:fileId/complete', async (req, res, next) => {
 filesRouter.get('/:fileId/download', async (req, res, next) => {
   try {
     const { rows } = await pool.query(
-      `SELECT f.* FROM files f JOIN units u ON u.id = f.unit_id
+      `SELECT f.id FROM files f JOIN units u ON u.id = f.unit_id
        WHERE f.id = $1 AND u.owner_id = $2`, [req.params.fileId, req.auth.sub],
     )
     const file = rows[0]
     if (!file) throw new ApiError(404, 'file_not_found', 'File not found.')
-    const downloadUrl = await getSignedUrl(s3Presign, new GetObjectCommand({
-      Bucket: storageBucket, Key: file.storage_key, ResponseContentDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(file.original_filename)}`,
-    }), { expiresIn: 300 })
-    res.json({ downloadUrl, expiresIn: 300 })
+    res.json({ downloadUrl: signedContentUrl(file.id), expiresIn: 300 })
   } catch (error) { next(error) }
 })
 
 filesRouter.delete('/:fileId', async (req, res, next) => {
   try {
     const { rows } = await pool.query(
-      `SELECT f.id, f.storage_key FROM files f JOIN units u ON u.id = f.unit_id
+      `SELECT f.id FROM files f JOIN units u ON u.id = f.unit_id
        WHERE f.id = $1 AND u.owner_id = $2`, [req.params.fileId, req.auth.sub],
     )
     const file = rows[0]
     if (!file) throw new ApiError(404, 'file_not_found', 'File not found.')
-    await s3.send(new DeleteObjectCommand({ Bucket: storageBucket, Key: file.storage_key }))
     await pool.query('DELETE FROM files WHERE id = $1', [file.id])
     res.status(204).end()
   } catch (error) { next(error) }

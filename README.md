@@ -5,12 +5,12 @@ Independent Express and PostgreSQL backend for the web and Flutter clients. API 
 ## Local setup
 
 1. Copy `.env.example` to `.env`; set `ACCESS_TOKEN_SECRET` to at least 32 random bytes and `WEB_ORIGIN` to the web app origin.
-2. Run `docker compose up -d --build`. This starts PostgreSQL with pgvector, MinIO, bucket setup, and the API. The setup container creates a private bucket and permits public reads only for avatar objects. The API applies migrations on startup.
+2. Run `docker compose up -d --build`. This starts PostgreSQL with pgvector and the API. The API applies migrations on startup.
 3. Set `VITE_API_URL=http://localhost:8010/api/v1` in `hyper-campus/.env`, then start the web client with `cd ../hyper-campus && npm install && npm run dev`. The API uses port `8010`; Vite uses port `5174`.
 
-For running the API outside Docker during development, use `npm install`, `npm run db:migrate`, and `npm run dev`. That mode expects PostgreSQL and MinIO at the host URLs in `.env.example`.
+For running the API outside Docker during development, use `npm install`, `npm run db:migrate`, and `npm run dev`. Set `API_PUBLIC_URL` to the externally reachable API origin for hosted file previews; it defaults to `http://localhost:8010`.
 
-In production, use PostgreSQL with pgvector and an S3-compatible bucket. Keep repository files private and grant public reads only to the avatar prefix. Configure the bucket's CORS allow-list for the web origin and `PUT` uploads.
+In production, set `API_PUBLIC_URL` to the public API origin (for example, `https://your-api.onrender.com`). File bytes are stored in PostgreSQL; repository files have 50 MiB, chat files 25 MiB, and profile pictures 5 MiB limits. Plan database capacity and backups for this binary data. Signed preview links expire after five minutes; chat attachment downloads require the user's bearer token.
 
 `GET /health` checks both the API process and its PostgreSQL connection.
 
@@ -26,11 +26,11 @@ In production, use PostgreSQL with pgvector and an S3-compatible bucket. Keep re
 - `POST /api/v1/units` — create a unit.
 - `DELETE /api/v1/units/:unitId` — delete an owned unit and its dependent database records.
 - `GET /api/v1/units/:unitId/files` — list files for an owned unit.
-- `POST /api/v1/units/:unitId/files/upload` — create file metadata and return a short-lived signed S3 upload URL.
+- `POST /api/v1/units/:unitId/files/upload`, `PUT /api/v1/files/:fileId/content` — create metadata and upload bytes to PostgreSQL.
 - `POST /api/v1/files/:fileId/complete` — confirm the uploaded object and mark it pending ingestion.
-- `GET /api/v1/files/:fileId/download` — return a short-lived signed download URL for an owned file.
-- `DELETE /api/v1/files/:fileId` — delete an owned file from storage and PostgreSQL.
-- `POST /api/v1/chat/attachments` and `GET /api/v1/chat/attachments?key=...` — upload and retrieve a short-lived, user-scoped chat attachment.
+- `GET /api/v1/files/:fileId/download` — return a five-minute signed preview URL for an owned file.
+- `DELETE /api/v1/files/:fileId` — delete an owned file and its database content.
+- `POST /api/v1/chat/attachments`, `PUT /api/v1/chat/attachments/:id/content`, and `GET /api/v1/chat/attachments/:id` — stage, upload, and retrieve a user-scoped chat attachment.
 - `GET/POST /api/v1/chat/sessions`, `PATCH/DELETE /api/v1/chat/sessions/:id` — manage owned chat sessions.
 - `GET /api/v1/chat/sessions/:id/messages`, `POST /api/v1/chat/message` — retrieve history and stream AI responses with vector search, citations, and attachment context.
 - `DELETE /api/v1/chat/messages/:id`, `PATCH /api/v1/chat/messages/:id/pin`, and `POST /api/v1/chat/sessions/:id/heartbeat` — message actions and study-time tracking.
@@ -41,7 +41,7 @@ In production, use PostgreSQL with pgvector and an S3-compatible bucket. Keep re
 - `/api/v1/admin/*` — administrator-only user management, moderator actions, metrics, moderation history, and announcements.
 - Google OAuth start, callback, and one-time code exchange are available under `/api/v1/auth/google*`.
 
-Embeddings run locally in the Node API with the MIT-licensed `Xenova/bge-base-en-v1.5` model using Transformers.js. It returns 768-dimensional vectors for the existing pgvector column and does not call Jina or another embedding API. The first embedding request downloads the quantized model into `LOCAL_EMBEDDING_CACHE`; after that, inference runs locally. The ingestion queue is persisted in PostgreSQL and processed by the API worker. Discussion updates and presence currently use authenticated polling. Database cascades remove file records, while API file deletion also removes the associated object.
+Embeddings run locally in the Node API with the MIT-licensed `Xenova/bge-base-en-v1.5` model using Transformers.js. It returns 768-dimensional vectors for the existing pgvector column and does not call Jina or another embedding API. The first embedding request downloads the quantized model into `LOCAL_EMBEDDING_CACHE`; after that, inference runs locally. The ingestion queue is persisted in PostgreSQL and processed by the API worker. Discussion updates and presence currently use authenticated polling. Database cascades remove file records and binary content.
 
 Set `OPENROUTER_API_KEY` for AI chat generation. Document ingestion and chat retrieval use local embeddings and do not need an embedding-provider key. Google sign-in needs a Google OAuth web client with the callback URL set to `GOOGLE_REDIRECT_URI`. LiveKit calls need `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET`. Admin access is granted by an operator through PostgreSQL; there is no public admin promotion endpoint.
 

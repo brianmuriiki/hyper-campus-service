@@ -12,7 +12,7 @@ export const authRouter = Router()
 authRouter.use(rateLimit({ limit: 40, windowMs: 60_000 }))
 
 function publicUser(row) {
-  const { password_hash: _passwordHash, ...user } = row
+  const { password_hash: _passwordHash, profile_picture_data: _pictureData, profile_picture_content_type: _pictureType, ...user } = row
   return user
 }
 

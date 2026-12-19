@@ -1,12 +1,9 @@
-import { Router } from 'express'
+import express, { Router } from 'express'
 import { pool } from '../db.js'
 import { authenticate } from '../auth.js'
 import { ApiError } from '../errors.js'
 import { embedTexts } from '../embeddings.js'
 import { getProvider } from '../aiProvider.js'
-import { GetObjectCommand, HeadObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3'
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
-import { s3, s3Presign, storageBucket } from '../storage.js'
 import { extractText } from '../extract.js'
 import { randomUUID } from 'node:crypto'
 
@@ -15,21 +12,28 @@ chatRouter.use(authenticate)
 
 chatRouter.post('/attachments', async (req, res, next) => {
   try {
+    await pool.query(`DELETE FROM chat_attachments WHERE message_id IS NULL AND created_at < now() - interval '24 hours'`)
     const { filename, contentType, byteSize } = req.body || {}
     const supported = new Set(['application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'image/png', 'image/jpeg', 'image/webp'])
     if (!supported.has(contentType) || typeof filename !== 'string' || !Number.isSafeInteger(byteSize) || byteSize < 1 || byteSize > 25 * 1024 * 1024) {
       throw new ApiError(400, 'invalid_attachment', 'Use a supported file smaller than 25 MB.')
     }
-    const key = `${req.auth.sub}/chat/${randomUUID()}`
-    const uploadUrl = await getSignedUrl(s3Presign, new PutObjectCommand({ Bucket: storageBucket, Key: key, ContentType: contentType }), { expiresIn: 600 })
-    res.status(201).json({ attachment: { storageKey: key, name: filename.slice(0, 255), type: contentType }, uploadUrl, method: 'PUT', expiresIn: 600 })
+    const id = randomUUID()
+    await pool.query('INSERT INTO chat_attachments(id,user_id,filename,content_type,byte_size) VALUES($1,$2,$3,$4,$5)', [id, req.auth.sub, filename.slice(0,255), contentType, byteSize])
+    res.status(201).json({ attachment: { storageKey: id, name: filename.slice(0, 255), type: contentType }, uploadUrl: `/chat/attachments/${id}/content`, method: 'PUT' })
   } catch (error) { next(error) }
 })
-chatRouter.get('/attachments', async (req,res,next)=>{try{
-  const key=String(req.query.key||'')
-  if(!key.startsWith(`${req.auth.sub}/chat/`)) throw new ApiError(404,'attachment_not_found','Attachment not found.')
-  const url=await getSignedUrl(s3Presign,new GetObjectCommand({Bucket:storageBucket,Key:key}),{expiresIn:300});res.json({url})
+chatRouter.put('/attachments/:id/content', express.raw({ type: () => true, limit: 25 * 1024 * 1024 }), async (req,res,next)=>{try{
+  if (!Buffer.isBuffer(req.body)) throw new ApiError(400,'invalid_attachment','Attachment bytes are missing.')
+  const result=await pool.query('UPDATE chat_attachments SET content=$3 WHERE id=$1 AND user_id=$2 AND byte_size=$4',[req.params.id,req.auth.sub,req.body,req.body.length])
+  if(!result.rowCount) throw new ApiError(400,'invalid_attachment','Attachment upload is missing, oversized, or has the wrong size.')
+  res.status(204).end()
+}catch(e){next(e)}})
+chatRouter.get('/attachments/:id',async(req,res,next)=>{try{
+  const {rows}=await pool.query('SELECT a.content,a.filename,a.content_type FROM chat_attachments a WHERE a.id=$1 AND a.user_id=$2',[req.params.id,req.auth.sub])
+  if(!rows[0]?.content) throw new ApiError(404,'attachment_not_found','Attachment not found.')
+  res.setHeader('Content-Type',rows[0].content_type);res.setHeader('Content-Disposition',`attachment; filename*=UTF-8''${encodeURIComponent(rows[0].filename)}`);res.send(rows[0].content)
 }catch(e){next(e)}})
 
 chatRouter.get('/citations', async (req, res, next) => {
@@ -71,12 +75,12 @@ chatRouter.post('/message', async (req, res, next) => {
        ORDER BY embedding <=> $1::vector LIMIT 5`, [vector, req.auth.sub, session.unit_id],
     )
     let attachmentContext = ''
-    if (attachmentStorageKey?.startsWith(`${req.auth.sub}/chat/`)) {
-      const head = await s3.send(new HeadObjectCommand({ Bucket: storageBucket, Key: attachmentStorageKey }))
-      if (Number(head.ContentLength) > 25 * 1024 * 1024) throw new ApiError(413, 'attachment_too_large', 'Attachment must be smaller than 25 MB.')
-      if (head.ContentType !== attachmentType) throw new ApiError(400, 'attachment_type_mismatch', 'Attachment type does not match its upload request.')
-      const object = await s3.send(new GetObjectCommand({ Bucket: storageBucket, Key: attachmentStorageKey }))
-      const buffer = Buffer.from(await object.Body.transformToByteArray())
+    let attachment = null
+    if (attachmentStorageKey) {
+      const found = await pool.query('SELECT * FROM chat_attachments WHERE id=$1 AND user_id=$2 AND content IS NOT NULL', [attachmentStorageKey, req.auth.sub])
+      attachment = found.rows[0]
+      if (!attachment || attachment.content_type !== attachmentType || attachment.filename !== attachmentName) throw new ApiError(400, 'attachment_invalid', 'The uploaded attachment is unavailable.')
+      const buffer = attachment.content
       const types = { 'application/pdf': 'pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
         'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx' }
       const fileType = types[attachmentType] || (attachmentType?.startsWith('image/') ? 'image' : null)
@@ -88,10 +92,11 @@ chatRouter.post('/message', async (req, res, next) => {
       `SELECT role, content FROM chat_messages WHERE session_id=$1 ORDER BY created_at DESC LIMIT 10`, [sessionId],
     )
     history.reverse()
-    await pool.query(
+    const insertedMessage = await pool.query(
       `INSERT INTO chat_messages (session_id,role,content,attachment_storage_key,attachment_name,attachment_type)
-       VALUES ($1,'user',$2,$3,$4,$5)`, [sessionId, message.trim(), attachmentStorageKey || null, attachmentName || null, attachmentType || null],
+       VALUES ($1,'user',$2,$3,$4,$5) RETURNING id`, [sessionId, message.trim(), attachmentStorageKey || null, attachmentName || null, attachmentType || null],
     )
+    if (attachment) await pool.query('UPDATE chat_attachments SET message_id=$2 WHERE id=$1', [attachment.id, insertedMessage.rows[0].id])
     if (session.title === 'New chat') {
       const title = message.trim().length > 48 ? `${message.trim().slice(0,48)}…` : message.trim()
       await pool.query(`UPDATE chat_sessions SET title=$2,last_active_at=now() WHERE id=$1`, [sessionId, title])

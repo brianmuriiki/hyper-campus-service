@@ -14,6 +14,7 @@ import { analysisRouter } from './routes/analysis.js'
 import { adminRouter } from './routes/admin.js'
 import { stopWorker } from './worker.js'
 import { callRouter } from './routes/calls.js'
+import { publicFilesRouter } from './routes/publicFiles.js'
 
 const app = express()
 const origins = (process.env.WEB_ORIGIN || '').split(',').map((origin) => origin.trim()).filter(Boolean)
@@ -38,6 +39,7 @@ app.get('/health', async (_req, res, next) => {
 })
 
 const api = express.Router()
+api.use('/public', publicFilesRouter)
 api.use('/auth', authRouter)
 api.use('/users', usersRouter)
 api.use('/units', unitsRouter)

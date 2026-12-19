@@ -1,7 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { GetObjectCommand } from '@aws-sdk/client-s3'
 import { pool } from './db.js'
-import { s3, storageBucket } from './storage.js'
 import { extractText, chunkText } from './extract.js'
 import { embedTexts } from './embeddings.js'
 
@@ -26,8 +24,8 @@ async function claimJob() {
 }
 
 async function runJob(job) {
-  const object = await s3.send(new GetObjectCommand({ Bucket: storageBucket, Key: job.storage_key }))
-  const buffer = Buffer.from(await object.Body.transformToByteArray())
+  const buffer = job.content
+  if (!buffer?.length) throw new Error('Uploaded file content is missing')
   const text = await extractText(buffer, job.file_type, job.original_filename)
   const chunks = chunkText(text)
   if (!chunks.length) throw new Error('No extractable text found')

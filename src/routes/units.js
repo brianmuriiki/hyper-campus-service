@@ -2,8 +2,6 @@ import { Router } from 'express'
 import { pool } from '../db.js'
 import { authenticate } from '../auth.js'
 import { ApiError } from '../errors.js'
-import { DeleteObjectCommand } from '@aws-sdk/client-s3'
-import { s3, storageBucket } from '../storage.js'
 
 export const unitsRouter = Router()
 unitsRouter.use(authenticate)
@@ -44,10 +42,8 @@ unitsRouter.post('/', async (req, res, next) => {
 
 unitsRouter.delete('/:unitId', async (req, res, next) => {
   try {
-    const { rows } = await pool.query('SELECT f.storage_key FROM files f JOIN units u ON u.id=f.unit_id WHERE u.id=$1 AND u.owner_id=$2', [req.params.unitId, req.auth.sub])
     const unit = await pool.query('SELECT 1 FROM units WHERE id=$1 AND owner_id=$2', [req.params.unitId, req.auth.sub])
     if (!unit.rowCount) throw new ApiError(404, 'unit_not_found', 'Unit not found.')
-    await Promise.all(rows.map(({ storage_key }) => s3.send(new DeleteObjectCommand({ Bucket: storageBucket, Key: storage_key }))))
     await pool.query('DELETE FROM units WHERE id=$1 AND owner_id=$2', [req.params.unitId, req.auth.sub])
     res.status(204).end()
   } catch (error) { next(error) }
