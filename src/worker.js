@@ -24,31 +24,46 @@ async function claimJob() {
 }
 
 async function runJob(job) {
+  console.log('Ingestion started:', { fileId: job.id, fileType: job.file_type, byteSize: job.byte_size })
   const buffer = job.content
   if (!buffer?.length) throw new Error('Uploaded file content is missing')
   const text = await extractText(buffer, job.file_type, job.original_filename)
   const chunks = chunkText(text)
   if (!chunks.length) throw new Error('No extractable text found')
+  console.log('Ingestion extracted text:', { fileId: job.id, characters: text.length, chunks: chunks.length })
   const client = await pool.connect()
   try {
-    await client.query('BEGIN')
     await client.query('DELETE FROM chunks WHERE file_id=$1', [job.id])
-    for (let offset = 0; offset < chunks.length; offset += 32) {
-      const batch = chunks.slice(offset, offset + 32)
+    const batchSize = 4
+    for (let offset = 0; offset < chunks.length; offset += batchSize) {
+      const batch = chunks.slice(offset, offset + batchSize)
       const embeddings = await embedTexts(batch, 'retrieval.passage')
-      for (let i = 0; i < batch.length; i++) {
-        const vector = `[${embeddings[i].join(',')}]`
-        await client.query(
-          `INSERT INTO chunks (id,file_id,unit_id,owner_id,content,embedding,source_location)
-           VALUES ($1,$2,$3,$4,$5,$6::vector,$7)`,
-          [randomUUID(), job.id, job.unit_id, job.uploader_id, batch[i], vector, `chunk ${offset + i + 1}`],
-        )
+      await client.query('BEGIN')
+      try {
+        for (let i = 0; i < batch.length; i++) {
+          const vector = `[${embeddings[i].join(',')}]`
+          await client.query(
+            `INSERT INTO chunks (id,file_id,unit_id,owner_id,content,embedding,source_location)
+             VALUES ($1,$2,$3,$4,$5,$6::vector,$7)`,
+            [randomUUID(), job.id, job.unit_id, job.uploader_id, batch[i], vector, `chunk ${offset + i + 1}`],
+          )
+        }
+        await client.query(`UPDATE ingestion_jobs SET updated_at=now() WHERE id=$1`, [job.job_id])
+        await client.query('COMMIT')
+      } catch (error) {
+        await client.query('ROLLBACK')
+        throw error
+      }
+      if (offset === 0 || offset + batchSize >= chunks.length || offset % (batchSize * 20) === 0) {
+        console.log('Ingestion embedding progress:', { fileId: job.id, embedded: Math.min(offset + batch.length, chunks.length), total: chunks.length })
       }
     }
+    await client.query('BEGIN')
     await client.query(`UPDATE files SET ingestion_status='ready', failure_reason=NULL WHERE id=$1`, [job.id])
     await client.query(`UPDATE ingestion_jobs SET status='ready', updated_at=now() WHERE id=$1`, [job.job_id])
     await client.query('COMMIT')
-  } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+    console.log('Ingestion completed:', { fileId: job.id, chunks: chunks.length })
+  } catch (error) { await client.query('ROLLBACK').catch(() => {}); throw error } finally { client.release() }
 }
 
 async function processQueue() {
