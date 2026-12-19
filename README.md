@@ -14,6 +14,12 @@ In production, set `API_PUBLIC_URL` to the public API origin (for example, `http
 
 `GET /health` checks both the API process and its PostgreSQL connection.
 
+## Production deployment
+
+The `API CI` workflow checks JavaScript syntax, applies migrations to a temporary PostgreSQL database, and builds the Docker image for pull requests and pushes to `main`. Only after those checks pass on `main` does it trigger the Render deployment hook.
+
+In Render, open the API web service's **Settings → Deploy Hook**, create a hook for the `main` branch, and turn off automatic deploys so deployments wait for CI. Add the hook URL to the `hyper-campus-service` GitHub repository under **Settings → Secrets and variables → Actions** as `RENDER_DEPLOY_HOOK_URL`. Keep the Render service's production environment variables configured in Render; the workflow does not expose or copy them. Render runs the database migrations as part of the container startup.
+
 ## API surface
 
 - `POST /api/v1/auth/register` — create a student profile and issue an access/refresh token pair.
