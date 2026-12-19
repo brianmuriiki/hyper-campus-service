@@ -102,9 +102,21 @@ discussionsRouter.delete('/rooms/:roomId',async(req,res,next)=>{
 discussionsRouter.get('/rooms/:roomId/messages',async(req,res,next)=>{
   try {
     await roomAccess(req.params.roomId,req.auth.sub)
-    const {rows}=await pool.query(`SELECT m.*,json_build_object('name',u.name,'profile_picture_url',u.profile_picture_url) AS users
+    const {rows}=await pool.query(`SELECT m.*,json_build_object('name',u.name,'profile_picture_url',u.profile_picture_url) AS users,
+        COALESCE((SELECT json_agg(json_build_object('id',reader.id,'name',reader.name,'read_at',r.read_at) ORDER BY r.read_at)
+          FROM discussion_message_reads r JOIN users reader ON reader.id=r.user_id
+          WHERE r.message_id=m.id AND r.user_id<>m.user_id),'[]'::json) AS read_by
       FROM room_messages m JOIN users u ON u.id=m.user_id WHERE m.room_id=$1 ORDER BY m.created_at LIMIT 500`,[req.params.roomId])
     res.json({messages:rows})
+  }catch(e){next(e)}
+})
+discussionsRouter.post('/rooms/:roomId/read',async(req,res,next)=>{
+  try {
+    const room=await roomAccess(req.params.roomId,req.auth.sub)
+    const {rowCount}=await pool.query(`INSERT INTO discussion_message_reads(message_id,user_id)
+      SELECT id,$2 FROM room_messages WHERE room_id=$1 AND user_id<>$2
+      ORDER BY created_at LIMIT 500 ON CONFLICT(message_id,user_id) DO NOTHING`,[room.id,req.auth.sub])
+    res.json({markedRead:rowCount})
   }catch(e){next(e)}
 })
 discussionsRouter.post('/rooms/:roomId/messages',async(req,res,next)=>{

@@ -112,8 +112,12 @@ chatRouter.post('/message', async (req, res, next) => {
     }
   } catch (error) {
     if (error.name === 'AbortError') return
-    console.error('Chat request failed:', error)
-    try { res.write(`data: ${JSON.stringify({ error: 'Something went wrong generating a response.' })}\n\n`); res.end() } catch {}
+    // Keep credentials and provider response bodies out of logs; include only
+    // the provider status and model so failures can be diagnosed safely.
+    if (error.status) console.error(`Chat provider failed (${error.status}) for model ${error.model || model || session.model}`)
+    else console.error('Chat request failed:', error.message)
+    const message = error.clientMessage || 'Something went wrong generating a response.'
+    try { res.write(`data: ${JSON.stringify({ error: message })}\n\n`); res.end() } catch {}
   }
 })
 

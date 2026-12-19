@@ -25,8 +25,22 @@ async function* callOpenRouter(systemPrompt, messages, model, signal) {
 
   if (!response.ok) {
     const errBody = await response.text().catch(() => '')
-    const err = new Error(`OpenRouter ${response.status} for model "${model}": ${errBody}`)
+    let providerError = null
+    try { providerError = JSON.parse(errBody)?.error } catch {}
+    const limitSource = providerError?.metadata?.limit_source || providerError?.metadata?.limitSource
+    const err = new Error(`OpenRouter ${response.status} for model "${model}"`)
     err.status = response.status
+    err.limitSource = limitSource
+    err.retryAfter = response.headers.get('retry-after')
+    if (response.status === 429) {
+      err.clientMessage = limitSource?.startsWith('openrouter_free_tier_')
+        ? 'The free AI request limit has been reached. Please wait for it to reset, then try again.'
+        : 'The AI provider is temporarily rate-limiting requests. Please try again shortly.'
+    } else if (response.status === 402) {
+      err.clientMessage = 'The AI provider rejected this request because the account has reached its usage or credit limit.'
+    } else if (response.status === 401 || response.status === 403) {
+      err.clientMessage = 'The AI provider rejected its API credentials. Check the OpenRouter API key configuration.'
+    }
     throw err
   }
 
