@@ -17,7 +17,13 @@ import { callRouter } from './routes/calls.js'
 import { publicFilesRouter } from './routes/publicFiles.js'
 
 const app = express()
-const origins = (process.env.WEB_ORIGIN || '').split(',').map((origin) => origin.trim()).filter(Boolean)
+const origins = new Set(['https://hyper-campus.vercel.app'])
+for (const configuredOrigin of (process.env.WEB_ORIGIN || '').split(',')) {
+  try {
+    const origin = new URL(configuredOrigin.trim()).origin
+    if (origin !== 'null') origins.add(origin)
+  } catch {}
+}
 
 app.disable('x-powered-by')
 app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS || 0))
@@ -28,7 +34,13 @@ app.use((_req, res, next) => {
   if (process.env.NODE_ENV === 'production') res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
   next()
 })
-app.use(cors({ origin: origins.length ? origins : false, credentials: false }))
+app.use(cors({
+  origin: (requestOrigin, callback) => callback(null, !requestOrigin || origins.has(requestOrigin)),
+  credentials: false,
+  methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Authorization', 'Content-Type'],
+  optionsSuccessStatus: 204,
+}))
 app.use(express.json({ limit: '1mb' }))
 
 app.get('/health', async (_req, res, next) => {
