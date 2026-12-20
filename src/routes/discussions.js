@@ -168,6 +168,9 @@ discussionsRouter.post('/rooms/:roomId/mutes',async(req,res,next)=>{
     await pool.query('INSERT INTO room_mutes(room_id,user_id,muted_by) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[room.id,req.body?.userId,req.auth.sub]);res.status(204).end()
   }catch(e){next(e)}
 })
+discussionsRouter.get('/rooms/:roomId/mutes',async(req,res,next)=>{
+  try{const room=await roomAccess(req.params.roomId,req.auth.sub);if(!canModerate(room))throw new ApiError(403,'forbidden','Only cohort moderators can view muted members.');const {rows}=await pool.query(`SELECT m.user_id,u.name FROM room_mutes m JOIN users u ON u.id=m.user_id WHERE m.room_id=$1 ORDER BY u.name`,[room.id]);res.json({mutes:rows})}catch(e){next(e)}
+})
 discussionsRouter.delete('/rooms/:roomId/mutes/:userId',async(req,res,next)=>{
   try {
     const room=await roomAccess(req.params.roomId,req.auth.sub)

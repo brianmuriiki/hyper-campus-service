@@ -34,60 +34,100 @@ export async function issueSession(client, user, oldRefreshHash = null) {
   return { ...createAccessToken(user), refreshToken: refresh.token }
 }
 
-authRouter.get('/google', async(req,res,next)=>{try{
-  const {GOOGLE_CLIENT_ID,GOOGLE_REDIRECT_URI}=process.env
-  if(!GOOGLE_CLIENT_ID||!process.env.GOOGLE_CLIENT_SECRET||!GOOGLE_REDIRECT_URI) throw new ApiError(503,'google_signin_unavailable','Google sign-in is not configured.')
-  const mobileRedirect=String(req.query.redirect_uri||'')
-  const configuredMobileRedirect=process.env.MOBILE_OAUTH_REDIRECT_URI||'hypercampus://auth'
-  if(mobileRedirect&&mobileRedirect!==configuredMobileRedirect) throw new ApiError(400,'invalid_oauth_redirect','The mobile sign-in redirect is not configured.')
-  const googleRedirectUri=process.env.GOOGLE_WEB_REDIRECT_URI||GOOGLE_REDIRECT_URI
-  await pool.query('DELETE FROM oauth_states WHERE expires_at<now()')
-  await pool.query('DELETE FROM oauth_codes WHERE expires_at<now()')
-  const state=randomBytes(32).toString('base64url')
-  await pool.query('INSERT INTO oauth_states(state,expires_at) VALUES($1,now()+interval \'10 minutes\')',[state])
-  const secure=process.env.NODE_ENV==='production'?'; Secure':''
-  res.setHeader('Set-Cookie',`hc_oauth_state=${state}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600${secure}`)
-  if(mobileRedirect) res.append('Set-Cookie',`hc_oauth_redirect=${encodeURIComponent(mobileRedirect)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600${secure}`)
-  else res.append('Set-Cookie',`hc_oauth_redirect=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`)
-  const url=new URL('https://accounts.google.com/o/oauth2/v2/auth')
-  url.searchParams.set('client_id',GOOGLE_CLIENT_ID);url.searchParams.set('redirect_uri',googleRedirectUri)
-  url.searchParams.set('response_type','code');url.searchParams.set('scope','openid email profile');url.searchParams.set('state',state);url.searchParams.set('prompt','select_account')
-  res.redirect(302, url.toString())
-}catch(e){next(e)}})
+authRouter.get('/google', async (req, res, next) => {
+  try {
+    const { GOOGLE_CLIENT_ID, GOOGLE_REDIRECT_URI } = process.env
+    if (!GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET || !GOOGLE_REDIRECT_URI) {
+      throw new ApiError(503, 'google_signin_unavailable', 'Google sign-in is not configured.')
+    }
+    const mobileRedirect = String(req.query.redirect_uri || '')
+    const configuredMobileRedirect = process.env.MOBILE_OAUTH_REDIRECT_URI || 'hypercampus://auth'
+    if (mobileRedirect && mobileRedirect !== configuredMobileRedirect) {
+      throw new ApiError(400, 'invalid_oauth_redirect', 'The mobile sign-in redirect is not configured.')
+    }
+    const googleRedirectUri = process.env.GOOGLE_WEB_REDIRECT_URI || GOOGLE_REDIRECT_URI
+    await pool.query('DELETE FROM oauth_states WHERE expires_at < now()')
+    await pool.query('DELETE FROM oauth_codes WHERE expires_at < now()')
+    const state = randomBytes(32).toString('base64url')
+    await pool.query(
+      "INSERT INTO oauth_states(state, expires_at, mobile_redirect_uri) VALUES($1, now() + interval '10 minutes', $2)",
+      [state, mobileRedirect || null],
+    )
+    const url = new URL('https://accounts.google.com/o/oauth2/v2/auth')
+    url.searchParams.set('client_id', GOOGLE_CLIENT_ID)
+    url.searchParams.set('redirect_uri', googleRedirectUri)
+    url.searchParams.set('response_type', 'code')
+    url.searchParams.set('scope', 'openid email profile')
+    url.searchParams.set('state', state)
+    url.searchParams.set('prompt', 'select_account')
+    res.redirect(302, url.toString())
+  } catch (error) { next(error) }
+})
 
-authRouter.get('/google/callback',async(req,res)=>{
-  const webOrigin=process.env.WEB_APP_ORIGIN||'http://localhost:5174'
-  const mobileRedirect=process.env.MOBILE_OAUTH_REDIRECT_URI||'hypercampus://auth'
-  const cookies=req.headers.cookie||''
-  const encodedMobileCookie=cookies.match(/(?:^|; )hc_oauth_redirect=([^;]+)/)?.[1]
-  let mobileCallback=''
-  try { const candidate=decodeURIComponent(encodedMobileCookie||''); if(mobileRedirect&&candidate===mobileRedirect) mobileCallback=candidate } catch {}
-  const destination=mobileCallback||`${webOrigin}/login`
-  const googleRedirectUri=process.env.GOOGLE_WEB_REDIRECT_URI||process.env.GOOGLE_REDIRECT_URI
-  try{
-    const state=String(req.query.state||'');const cookie=req.headers.cookie?.match(/(?:^|; )hc_oauth_state=([^;]+)/)?.[1]
-    const deleted=await pool.query('DELETE FROM oauth_states WHERE state=$1 AND expires_at>now() RETURNING state',[state])
-    if(!state||state!==cookie||!deleted.rowCount) throw new Error('Google sign-in verification expired. Try again.')
-    const tokenResponse=await fetch('https://oauth2.googleapis.com/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({code:String(req.query.code||''),client_id:process.env.GOOGLE_CLIENT_ID,client_secret:process.env.GOOGLE_CLIENT_SECRET,redirect_uri:googleRedirectUri,grant_type:'authorization_code'})})
-    const tokenData=await tokenResponse.json();if(!tokenResponse.ok||!tokenData.access_token)throw new Error('Google sign-in could not be completed.')
-    const profileResponse=await fetch('https://www.googleapis.com/oauth2/v2/userinfo',{headers:{Authorization:`Bearer ${tokenData.access_token}`}})
-    const profile=await profileResponse.json();if(!profileResponse.ok||!profile.email||!profile.verified_email)throw new Error('Google did not return a verified email address.')
-    const client=await pool.connect()
+authRouter.get('/google/callback', async (req, res) => {
+  const webOrigin = process.env.WEB_APP_ORIGIN || 'http://localhost:5174'
+  const mobileRedirect = process.env.MOBILE_OAUTH_REDIRECT_URI || 'hypercampus://auth'
+  let destination = `${webOrigin}/login`
+  const googleRedirectUri = process.env.GOOGLE_WEB_REDIRECT_URI || process.env.GOOGLE_REDIRECT_URI
+  try {
+    const state = String(req.query.state || '')
+    const { rows: states } = await pool.query(
+      'DELETE FROM oauth_states WHERE state = $1 AND expires_at > now() RETURNING mobile_redirect_uri',
+      [state],
+    )
+    if (!state || !states[0]) throw new Error('Google sign-in verification expired. Try again.')
+    if (states[0].mobile_redirect_uri === mobileRedirect) destination = mobileRedirect
+    if (req.query.error) throw new Error(String(req.query.error_description || 'Google sign-in was cancelled.'))
+    const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code: String(req.query.code || ''), client_id: process.env.GOOGLE_CLIENT_ID,
+        client_secret: process.env.GOOGLE_CLIENT_SECRET, redirect_uri: googleRedirectUri,
+        grant_type: 'authorization_code',
+      }),
+    })
+    const tokenData = await tokenResponse.json()
+    if (!tokenResponse.ok || !tokenData.access_token) throw new Error('Google sign-in could not be completed.')
+    const profileResponse = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+      headers: { Authorization: `Bearer ${tokenData.access_token}` },
+    })
+    const profile = await profileResponse.json()
+    if (!profileResponse.ok || !profile.email || !profile.verified_email) throw new Error('Google did not return a verified email address.')
+    const client = await pool.connect()
     let oauthCode
-    try{
+    try {
       await client.query('BEGIN')
-      const found=await client.query('SELECT * FROM users WHERE lower(email)=lower($1) OR google_subject=$2 LIMIT 1',[profile.email,profile.id])
-      let user=found.rows[0]
-      if(user){if(user.status!=='active')throw new Error('This account is not currently active.');const updated=await client.query(`UPDATE users SET google_subject=$2,name=coalesce(nullif(name,''),$3),updated_at=now() WHERE id=$1 RETURNING *`,[user.id,profile.id,profile.name||profile.email.split('@')[0]]);user=updated.rows[0]}
-      else {const inserted=await client.query(`INSERT INTO users(name,email,password_hash,google_subject,profile_picture_url) VALUES($1,$2,$3,$4,$5) RETURNING *`,[profile.name||profile.email.split('@')[0],profile.email,await hashPassword(randomBytes(48).toString('hex')),profile.id,profile.picture||null]);user=inserted.rows[0]}
-      oauthCode=randomBytes(32).toString('base64url')
-      await client.query('INSERT INTO oauth_codes(code_hash,user_id,expires_at) VALUES($1,$2,now()+interval \'2 minutes\')',[createHash('sha256').update(oauthCode).digest('hex'),user.id])
+      const found = await client.query('SELECT * FROM users WHERE lower(email)=lower($1) OR google_subject=$2 LIMIT 1', [profile.email, profile.id])
+      let user = found.rows[0]
+      if (user) {
+        if (user.status !== 'active') throw new Error('This account is not currently active.')
+        const updated = await client.query(
+          `UPDATE users SET google_subject=$2,name=coalesce(nullif(name,''),$3),updated_at=now() WHERE id=$1 RETURNING *`,
+          [user.id, profile.id, profile.name || profile.email.split('@')[0]],
+        )
+        user = updated.rows[0]
+      } else {
+        const inserted = await client.query(
+          `INSERT INTO users(name,email,password_hash,google_subject,profile_picture_url) VALUES($1,$2,$3,$4,$5) RETURNING *`,
+          [profile.name || profile.email.split('@')[0], profile.email, await hashPassword(randomBytes(48).toString('hex')), profile.id, profile.picture || null],
+        )
+        user = inserted.rows[0]
+      }
+      oauthCode = randomBytes(32).toString('base64url')
+      await client.query(
+        "INSERT INTO oauth_codes(code_hash,user_id,expires_at) VALUES($1,$2,now()+interval '2 minutes')",
+        [createHash('sha256').update(oauthCode).digest('hex'), user.id],
+      )
       await client.query('COMMIT')
-    }catch(e){await client.query('ROLLBACK');throw e}finally{client.release()}
-    const secure=process.env.NODE_ENV==='production'?'; Secure':''
-    res.setHeader('Set-Cookie',[`hc_oauth_state=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`,`hc_oauth_redirect=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`])
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally { client.release() }
     res.redirect(`${destination}?oauth_code=${encodeURIComponent(oauthCode)}`)
-  }catch(e){const secure=process.env.NODE_ENV==='production'?'; Secure':'';res.setHeader('Set-Cookie',[`hc_oauth_state=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`,`hc_oauth_redirect=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`]);res.redirect(`${destination}?oauth_error=${encodeURIComponent(e.message||'Google sign-in failed.')}`)}
+  } catch (error) {
+    res.redirect(`${destination}?oauth_error=${encodeURIComponent(error.message || 'Google sign-in failed.')}`)
+  }
 })
 
 authRouter.post('/google/exchange',async(req,res,next)=>{const client=await pool.connect();try{
