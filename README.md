@@ -1,12 +1,12 @@
 # Hyper Campus API
 
-Independent Express and PostgreSQL backend for the web and Flutter clients. API routes are versioned under `/api/v1`.
+Independent Express and PostgreSQL backend for the web and Expo mobile clients. API routes are versioned under `/api/v1`.
 
 ## Local setup
 
 1. Copy `.env.example` to `.env`; set `ACCESS_TOKEN_SECRET` to at least 32 random bytes and `WEB_ORIGIN` to the web app origin.
 2. Run `docker compose up -d --build`. This starts PostgreSQL with pgvector and the API. The API applies migrations on startup.
-3. Set `VITE_API_URL=http://localhost:8010/api/v1` in `hyper-campus/.env`, then start the web client with `cd ../hyper-campus && npm install && npm run dev`. The API uses port `8010`; Vite uses port `5174`.
+3. Set `VITE_API_URL=http://localhost:8010/api/v1` in `hyper-campus/.env` and `EXPO_PUBLIC_API_URL=http://localhost:8010/api/v1` in `mobile-app/.env`. Start the web client with `cd ../hyper-campus && npm install && npm run dev`; start Expo from `../mobile-app` with `npx expo start`. The API uses port `8010`; Vite uses port `5174`.
 
 For running the API outside Docker during development, use `npm install`, `npm run db:migrate`, and `npm run dev`. Set `API_PUBLIC_URL` to the externally reachable API origin for hosted file previews; it defaults to `http://localhost:8010`.
 
@@ -49,7 +49,7 @@ In Render, open the API web service's **Settings → Deploy Hook**, create a hoo
 
 Embeddings run locally in the Node API with the MIT-licensed `Xenova/bge-base-en-v1.5` model using Transformers.js. It returns 768-dimensional vectors for the existing pgvector column and does not call Jina or another embedding API. The first embedding request downloads the quantized model into `LOCAL_EMBEDDING_CACHE`; after that, inference runs locally. The ingestion queue is persisted in PostgreSQL and processed by the API worker. Discussion updates and presence currently use authenticated polling. Database cascades remove file records and binary content.
 
-Set `OPENROUTER_API_KEY` for AI chat generation. Document ingestion and chat retrieval use local embeddings and do not need an embedding-provider key. Google sign-in needs a Google OAuth web client with the callback URL set to `GOOGLE_REDIRECT_URI`. LiveKit calls need `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET`. Admin access is granted by an operator through PostgreSQL; there is no public admin promotion endpoint.
+Set `OPENROUTER_API_KEY` for AI chat generation. Document ingestion and chat retrieval use local embeddings and do not need an embedding-provider key. Web and mobile Google sign-in both use the Vercel-proxied callback in `GOOGLE_WEB_REDIRECT_URI`; keep `GOOGLE_REDIRECT_URI` as a fallback for older clients. Register the Vercel callback URI in Google Console. LiveKit calls need `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET`. Admin access is granted by an operator through PostgreSQL; there is no public admin promotion endpoint.
 
 After registering the first operator account, grant admin access with `npm run db:set-admin -- admin@example.com`.
 

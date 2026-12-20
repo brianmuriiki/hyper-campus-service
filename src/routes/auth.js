@@ -39,7 +39,7 @@ authRouter.get('/google', async(req,res,next)=>{try{
   const mobileRedirect=String(req.query.redirect_uri||'')
   const configuredMobileRedirect=process.env.MOBILE_OAUTH_REDIRECT_URI||'hypercampus://auth'
   if(mobileRedirect&&mobileRedirect!==configuredMobileRedirect) throw new ApiError(400,'invalid_oauth_redirect','The mobile sign-in redirect is not configured.')
-  const googleRedirectUri=mobileRedirect?GOOGLE_REDIRECT_URI:(process.env.GOOGLE_WEB_REDIRECT_URI||GOOGLE_REDIRECT_URI)
+  const googleRedirectUri=process.env.GOOGLE_WEB_REDIRECT_URI||GOOGLE_REDIRECT_URI
   await pool.query('DELETE FROM oauth_states WHERE expires_at<now()')
   await pool.query('DELETE FROM oauth_codes WHERE expires_at<now()')
   const state=randomBytes(32).toString('base64url')
@@ -62,7 +62,7 @@ authRouter.get('/google/callback',async(req,res)=>{
   let mobileCallback=''
   try { const candidate=decodeURIComponent(encodedMobileCookie||''); if(mobileRedirect&&candidate===mobileRedirect) mobileCallback=candidate } catch {}
   const destination=mobileCallback||`${webOrigin}/login`
-  const googleRedirectUri=mobileCallback?process.env.GOOGLE_REDIRECT_URI:(process.env.GOOGLE_WEB_REDIRECT_URI||process.env.GOOGLE_REDIRECT_URI)
+  const googleRedirectUri=process.env.GOOGLE_WEB_REDIRECT_URI||process.env.GOOGLE_REDIRECT_URI
   try{
     const state=String(req.query.state||'');const cookie=req.headers.cookie?.match(/(?:^|; )hc_oauth_state=([^;]+)/)?.[1]
     const deleted=await pool.query('DELETE FROM oauth_states WHERE state=$1 AND expires_at>now() RETURNING state',[state])
