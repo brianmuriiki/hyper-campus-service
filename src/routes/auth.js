@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { pool } from '../db.js'
 import { ApiError } from '../errors.js'
 import { rateLimit } from '../rateLimit.js'
+import { isValidEmail, isValidPhoneNumber, normalizePhoneNumber } from '../validation.js'
 import {
   createAccessToken, createRefreshToken, hashPassword, hashRefreshToken,
   normalizeEmail, validatePassword, verifyPassword,
@@ -107,7 +108,7 @@ authRouter.post('/register', async (req, res, next) => {
     const normalizedName = String(name || '').trim()
     const normalizedEmail = normalizeEmail(email)
     if (normalizedName.length < 2 || normalizedName.length > 120) throw new ApiError(400, 'invalid_name', 'Enter your full name.')
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) throw new ApiError(400, 'invalid_email', 'Enter a valid email address.')
+    if (!isValidEmail(normalizedEmail)) throw new ApiError(400, 'invalid_email', 'Enter an email address with a valid domain, such as name@gmail.com.')
     validatePassword(password)
     const year = Number(yearOfStudy)
     if (!Number.isInteger(year) || year < 1 || year > 8) throw new ApiError(400, 'invalid_year', 'Year of study must be between 1 and 8.')
@@ -116,8 +117,9 @@ authRouter.post('/register', async (req, res, next) => {
         throw new ApiError(400, `invalid_${field}`, `${field} is required.`)
       }
     }
-    if (studentEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizeEmail(studentEmail))) {
-      throw new ApiError(400, 'invalid_student_email', 'Enter a valid student email address.')
+    if (!isValidPhoneNumber(phoneNumber)) throw new ApiError(400, 'invalid_phone_number', 'Enter a phone number with 10 to 14 digits.')
+    if (studentEmail && !isValidEmail(normalizeEmail(studentEmail))) {
+      throw new ApiError(400, 'invalid_student_email', 'Enter a student email address with a valid domain.')
     }
 
     const passwordHash = await hashPassword(password)
@@ -126,7 +128,7 @@ authRouter.post('/register', async (req, res, next) => {
       `INSERT INTO users (name, email, student_email, campus, admission_number, year_of_study, course, phone_number, id_number, password_hash)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
       [normalizedName, normalizedEmail, studentEmail ? normalizeEmail(studentEmail) : null,
-        campus.trim(), admissionNumber.trim(), year, course.trim(), phoneNumber.trim(), idNumber.trim(), passwordHash],
+        campus.trim(), admissionNumber.trim(), year, course.trim(), normalizePhoneNumber(phoneNumber), idNumber.trim(), passwordHash],
     )
     const user = rows[0]
     const session = await issueSession(client, user)

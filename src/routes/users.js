@@ -2,6 +2,7 @@ import express, { Router } from 'express'
 import { pool } from '../db.js'
 import { authenticate } from '../auth.js'
 import { ApiError } from '../errors.js'
+import { isValidEmail, isValidPhoneNumber, normalizePhoneNumber } from '../validation.js'
 
 export const usersRouter = Router()
 usersRouter.use(authenticate)
@@ -20,12 +21,12 @@ usersRouter.put('/me/avatar', express.raw({ type: () => true, limit: 5 * 1024 * 
 
 const fields = {
   name: ['name', (value) => typeof value === 'string' && value.trim().length >= 2 && value.trim().length <= 120],
-  studentEmail: ['student_email', (value) => value === null || (typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))],
+  studentEmail: ['student_email', (value) => value === null || isValidEmail(value)],
   campus: ['campus', (value) => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 160],
   admissionNumber: ['admission_number', (value) => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 160],
   yearOfStudy: ['year_of_study', (value) => Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= 8],
   course: ['course', (value) => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 160],
-  phoneNumber: ['phone_number', (value) => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 40],
+  phoneNumber: ['phone_number', isValidPhoneNumber],
   idNumber: ['id_number', (value) => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 80],
   profilePictureUrl: ['profile_picture_url', (value) => value === null || (typeof value === 'string' && value.length <= 2048)],
 }
@@ -51,7 +52,7 @@ usersRouter.patch('/me', async (req, res, next) => {
     for (const [key, value] of entries) {
       const rule = fields[key]
       if (!rule || !rule[1](value)) throw new ApiError(400, 'invalid_profile_field', `Invalid profile field: ${key}.`)
-      values.push(key === 'studentEmail' && value ? value.trim().toLowerCase() : typeof value === 'string' ? value.trim() : value)
+      values.push(key === 'studentEmail' && value ? value.trim().toLowerCase() : key === 'phoneNumber' ? normalizePhoneNumber(value) : typeof value === 'string' ? value.trim() : value)
       assignments.push(`${rule[0]} = $${values.length}`)
     }
     values.push(req.auth.sub)
