@@ -7,7 +7,24 @@ const languagePath = process.env.TESSDATA_PATH || fileURLToPath(new URL('../tess
 export async function extractText(buffer, fileType, filename) {
   if (fileType === 'pdf' || fileType === 'docx' || fileType === 'pptx') {
     const ast = await OfficeParser.parseOffice(buffer)
-    return (await ast.to('text')).value
+    const text = (await ast.to('text')).value
+    // Scanned PDFs have no selectable text. OfficeParser only OCRs PDF page
+    // images when both options are enabled, so retry this specific case with
+    // the Tesseract data shipped in the API image.
+    if (fileType === 'pdf' && text.trim().length < 40) {
+      const ocrAst = await OfficeParser.parseOffice(buffer, {
+        extractAttachments: true,
+        ocr: true,
+        ocrConfig: {
+          langPath: languagePath,
+          gzip: false,
+          timeout: { workerLoad: 60_000, recognition: 45_000, autoTerminate: 10_000 },
+        },
+      })
+      const ocrText = (await ocrAst.to('text')).value
+      if (ocrText.trim().length > text.trim().length) return ocrText
+    }
+    return text
   }
 
   if (fileType === 'image') {
