@@ -3,6 +3,7 @@ import { pool } from '../db.js'
 import { authenticate } from '../auth.js'
 import { ApiError } from '../errors.js'
 import { isValidEmail, isValidPhoneNumber, normalizePhoneNumber } from '../validation.js'
+import { publicApiBaseUrl } from '../publicUrl.js'
 
 export const usersRouter = Router()
 usersRouter.use(authenticate)
@@ -13,7 +14,7 @@ usersRouter.put('/me/avatar', express.raw({ type: () => true, limit: 5 * 1024 * 
     if (!['image/png','image/jpeg','image/webp'].includes(contentType) || !Buffer.isBuffer(req.body) || req.body.length < 1) {
       throw new ApiError(400, 'invalid_avatar', 'Choose a PNG, JPG, or WEBP image under 5 MB.')
     }
-    const publicUrl = `${(process.env.API_PUBLIC_URL || 'http://localhost:8010').replace(/\/$/, '')}/api/v1/public/avatars/${req.auth.sub}`
+    const publicUrl = `${publicApiBaseUrl(req)}/api/v1/public/avatars/${req.auth.sub}`
     await pool.query('UPDATE users SET profile_picture_data=$2, profile_picture_content_type=$3, profile_picture_url=$4, updated_at=now() WHERE id=$1', [req.auth.sub, req.body, contentType, publicUrl])
     res.json({ publicUrl })
   } catch (error) { next(error) }

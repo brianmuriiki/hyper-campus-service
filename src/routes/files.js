@@ -3,6 +3,7 @@ import express, { Router } from 'express'
 import { pool } from '../db.js'
 import { authenticate } from '../auth.js'
 import { ApiError } from '../errors.js'
+import { publicApiBaseUrl } from '../publicUrl.js'
 
 export const filesRouter = Router({ mergeParams: true })
 filesRouter.use(authenticate)
@@ -15,11 +16,10 @@ const ACCEPTED = new Map([
 ])
 const MAX_BYTES = 50 * 1024 * 1024
 const MIME_BY_TYPE = { pdf:'application/pdf', docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document', pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation' }
-const signedContentUrl = (id) => {
+const signedContentUrl = (req, id) => {
   const expires = Math.floor(Date.now() / 1000) + 300
   const signature = createHmac('sha256', process.env.ACCESS_TOKEN_SECRET).update(`${id}:${expires}`).digest('hex')
-  const base = (process.env.API_PUBLIC_URL || 'http://localhost:8010').replace(/\/$/, '')
-  return `${base}/api/v1/public/files/${id}?expires=${expires}&signature=${signature}`
+  return `${publicApiBaseUrl(req)}/api/v1/public/files/${id}?expires=${expires}&signature=${signature}`
 }
 
 filesRouter.get('/', async (req, res, next) => {
@@ -109,7 +109,7 @@ filesRouter.get('/:fileId/download', async (req, res, next) => {
     )
     const file = rows[0]
     if (!file) throw new ApiError(404, 'file_not_found', 'File not found.')
-    res.json({ downloadUrl: signedContentUrl(file.id), expiresIn: 300 })
+    res.json({ downloadUrl: signedContentUrl(req, file.id), expiresIn: 300 })
   } catch (error) { next(error) }
 })
 
