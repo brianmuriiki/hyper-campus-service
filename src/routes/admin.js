@@ -52,6 +52,6 @@ adminRouter.post('/notifications',async(req,res,next)=>{try{
   if(audience.type==='cohort' && (!Number.isInteger(Number(audience.year))||Number(audience.year)<1||Number(audience.year)>8||typeof audience.course!=='string'||!audience.course.trim()))throw new ApiError(400,'invalid_audience','Cohort audience requires a valid year and course.')
   if(audience.type==='user' && typeof audience.user_id!=='string')throw new ApiError(400,'invalid_audience','User audience requires a user ID.')
   const {rows}=await pool.query(`INSERT INTO notifications(author_id,title,body,audience) VALUES($1,$2,$3,$4::jsonb) RETURNING *`,[req.auth.sub,title,body,JSON.stringify(audience)])
-  let push={sent:0,failed:0};try{push=await sendAnnouncementPush(rows[0])}catch(error){console.warn('Announcement push delivery failed:',error?.message||error)}
-  res.status(201).json({notification:rows[0],push})
+  void sendAnnouncementPush(rows[0]).then((push)=>console.info(`Announcement ${rows[0].id}: push sent ${push.sent}, failed ${push.failed}`)).catch((error)=>console.warn('Announcement push delivery failed:',error?.message||error))
+  res.status(201).json({notification:rows[0],push:{queued:true}})
 }catch(e){next(e)}})
