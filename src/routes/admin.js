@@ -2,6 +2,7 @@ import {Router} from 'express'
 import {pool} from '../db.js'
 import {authenticate} from '../auth.js'
 import {ApiError} from '../errors.js'
+import {sendAnnouncementPush} from './notifications.js'
 
 export const adminRouter=Router();adminRouter.use(authenticate)
 adminRouter.use(async(req,_res,next)=>{try{const {rows}=await pool.query('SELECT role FROM users WHERE id=$1',[req.auth.sub]);if(rows[0]?.role!=='admin')throw new ApiError(403,'admin_required','Administrator access is required.');next()}catch(e){next(e)}})
@@ -50,5 +51,7 @@ adminRouter.post('/notifications',async(req,res,next)=>{try{
   if(audience.type==='campus' && (typeof audience.campus!=='string'||!audience.campus.trim()))throw new ApiError(400,'invalid_audience','Campus audience requires a campus name.')
   if(audience.type==='cohort' && (!Number.isInteger(Number(audience.year))||Number(audience.year)<1||Number(audience.year)>8||typeof audience.course!=='string'||!audience.course.trim()))throw new ApiError(400,'invalid_audience','Cohort audience requires a valid year and course.')
   if(audience.type==='user' && typeof audience.user_id!=='string')throw new ApiError(400,'invalid_audience','User audience requires a user ID.')
-  const {rows}=await pool.query(`INSERT INTO notifications(author_id,title,body,audience) VALUES($1,$2,$3,$4::jsonb) RETURNING *`,[req.auth.sub,title,body,JSON.stringify(audience)]);res.status(201).json({notification:rows[0]})
+  const {rows}=await pool.query(`INSERT INTO notifications(author_id,title,body,audience) VALUES($1,$2,$3,$4::jsonb) RETURNING *`,[req.auth.sub,title,body,JSON.stringify(audience)])
+  let push={sent:0,failed:0};try{push=await sendAnnouncementPush(rows[0])}catch(error){console.warn('Announcement push delivery failed:',error?.message||error)}
+  res.status(201).json({notification:rows[0],push})
 }catch(e){next(e)}})

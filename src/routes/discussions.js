@@ -3,6 +3,7 @@ import { Router } from 'express'
 import { pool } from '../db.js'
 import { authenticate } from '../auth.js'
 import { ApiError } from '../errors.js'
+import { pushToUsers } from '../push.js'
 
 export const discussionsRouter = Router()
 discussionsRouter.use(authenticate)
@@ -128,6 +129,9 @@ discussionsRouter.post('/rooms/:roomId/messages',async(req,res,next)=>{
     const muted=await pool.query('SELECT 1 FROM room_mutes WHERE room_id=$1 AND user_id=$2',[room.id,req.auth.sub])
     if(muted.rowCount) throw new ApiError(403,'muted','You cannot send messages in this room.')
     const {rows}=await pool.query(`INSERT INTO room_messages(room_id,user_id,content) VALUES($1,$2,$3) RETURNING *`,[room.id,req.auth.sub,content])
+    const recipients=await pool.query(`SELECT DISTINCT u.id FROM users u JOIN discussion_rooms r ON r.id=$1
+      WHERE u.id<>$2 AND ((r.type='auto' AND u.year_of_study=r.year AND lower(u.course)=lower(r.course)) OR EXISTS(SELECT 1 FROM room_members rm WHERE rm.room_id=r.id AND rm.user_id=u.id))`,[room.id,req.auth.sub])
+    void pushToUsers(pool,recipients.rows.map((recipient)=>recipient.id),{title:`New message in ${room.name}`,body:content.length>140?`${content.slice(0,137)}…`:content,data:{type:'discussion',roomId:room.id,messageId:rows[0].id},preference:'discussion_messages'}).catch((error)=>console.warn('Discussion push delivery failed:',error?.message||error))
     res.status(201).json({message:rows[0]})
   }catch(e){next(e)}
 })
