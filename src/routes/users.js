@@ -19,6 +19,20 @@ usersRouter.put('/me/avatar', express.raw({ type: () => true, limit: 5 * 1024 * 
   } catch (error) { next(error) }
 })
 
+usersRouter.delete('/me/avatar', async (req, res, next) => {
+  try {
+    const { rowCount } = await pool.query(
+      `UPDATE users
+       SET profile_picture_data = NULL, profile_picture_content_type = NULL,
+           profile_picture_url = NULL, updated_at = now()
+       WHERE id = $1`,
+      [req.auth.sub],
+    )
+    if (!rowCount) throw new ApiError(404, 'user_not_found', 'Account not found.')
+    res.status(204).end()
+  } catch (error) { next(error) }
+})
+
 const fields = {
   name: ['name', (value) => typeof value === 'string' && value.trim().length >= 2 && value.trim().length <= 120],
   studentEmail: ['student_email', (value) => value === null || isValidEmail(value)],
