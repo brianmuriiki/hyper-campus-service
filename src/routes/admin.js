@@ -14,6 +14,22 @@ adminRouter.get('/users',async(req,res,next)=>{try{
     ORDER BY created_at DESC LIMIT 100`,[q,course,status,role]);res.json({users:rows})
 }catch(e){next(e)}})
 
+adminRouter.get('/complaints',async(req,res,next)=>{try{
+  const status=String(req.query.status||'').trim()
+  if(status&&!['open','resolved'].includes(status))throw new ApiError(400,'invalid_complaint_status','Invalid complaint status.')
+  const {rows}=await pool.query(`SELECT c.id,c.user_id,c.message,c.status,c.created_at,c.resolved_at,u.name AS user_name,u.email AS user_email,u.campus,u.course
+    FROM support_complaints c JOIN users u ON u.id=c.user_id
+    WHERE ($1='' OR c.status=$1) ORDER BY c.created_at DESC LIMIT 200`,[status]);res.json({complaints:rows})
+}catch(e){next(e)}})
+
+adminRouter.patch('/complaints/:complaintId/status',async(req,res,next)=>{try{
+  const status=req.body?.status
+  if(!['open','resolved'].includes(status))throw new ApiError(400,'invalid_complaint_status','Status must be open or resolved.')
+  const {rows}=await pool.query(`UPDATE support_complaints SET status=$2,resolved_at=CASE WHEN $2='resolved' THEN coalesce(resolved_at,now()) ELSE NULL END WHERE id=$1 RETURNING id,status,resolved_at`,[req.params.complaintId,status])
+  if(!rows[0])throw new ApiError(404,'complaint_not_found','Complaint not found.')
+  res.json({complaint:rows[0]})
+}catch(e){next(e)}})
+
 adminRouter.patch('/users/:userId/status',async(req,res,next)=>{try{
   const status=req.body?.status;const reason=String(req.body?.reason||'').slice(0,500);if(!['active','suspended','banned'].includes(status))throw new ApiError(400,'invalid_status','Invalid user status.')
   const client=await pool.connect();try{await client.query('BEGIN');const {rows}=await client.query('UPDATE users SET status=$2,updated_at=now() WHERE id=$1 RETURNING id,status',[req.params.userId,status]);if(!rows[0])throw new ApiError(404,'user_not_found','User not found.');const action=status==='active'?'reinstate':status==='banned'?'ban':'suspend';await client.query('INSERT INTO moderation_log(actor_id,target_user_id,action,reason) VALUES($1,$2,$3,$4)',[req.auth.sub,rows[0].id,action,reason]);if(status!=='active')await client.query('UPDATE refresh_tokens SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL',[rows[0].id]);await client.query('COMMIT');res.json({user:rows[0]})}catch(e){await client.query('ROLLBACK');throw e}finally{client.release()}

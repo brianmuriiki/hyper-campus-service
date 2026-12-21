@@ -15,6 +15,7 @@ import { adminRouter } from './routes/admin.js'
 import { stopWorker } from './worker.js'
 import { callRouter } from './routes/calls.js'
 import { publicFilesRouter } from './routes/publicFiles.js'
+import { supportRouter } from './routes/support.js'
 
 const app = express()
 const origins = new Set(['https://hyper-campus.vercel.app'])
@@ -62,6 +63,7 @@ api.use('/discussions', discussionsRouter)
 api.use('/notifications', notificationsRouter)
 api.use('/analysis', analysisRouter)
 api.use('/admin', adminRouter)
+api.use('/support', supportRouter)
 api.use('/calls', callRouter)
 app.use('/api/v1', api)
 
