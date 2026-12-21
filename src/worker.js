@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { pool } from './db.js'
 import { extractText, chunkText } from './extract.js'
-import { embedTexts } from './embeddings.js'
+import { embedTexts, warmEmbeddingModel } from './embeddings.js'
 
 let stopped = false
 let active = false
@@ -34,26 +34,31 @@ async function runJob(job) {
   const client = await pool.connect()
   try {
     await client.query('DELETE FROM chunks WHERE file_id=$1', [job.id])
-    const batchSize = 4
+    const batchSize = 8
     for (let offset = 0; offset < chunks.length; offset += batchSize) {
       const batch = chunks.slice(offset, offset + batchSize)
       const embeddings = await embedTexts(batch, 'retrieval.passage')
-      await client.query('BEGIN')
-      try {
-        for (let i = 0; i < batch.length; i++) {
-          const vector = `[${embeddings[i].join(',')}]`
-          await client.query(
-            `INSERT INTO chunks (id,file_id,unit_id,owner_id,content,embedding,source_location)
-             VALUES ($1,$2,$3,$4,$5,$6::vector,$7)`,
-            [randomUUID(), job.id, job.unit_id, job.uploader_id, batch[i], vector, `chunk ${offset + i + 1}`],
-          )
-        }
-        await client.query(`UPDATE ingestion_jobs SET updated_at=now() WHERE id=$1`, [job.job_id])
-        await client.query('COMMIT')
-      } catch (error) {
-        await client.query('ROLLBACK')
-        throw error
-      }
+      const values = []
+      const tuples = batch.map((content, index) => {
+        const first = values.length + 1
+        values.push(
+          randomUUID(), job.id, job.unit_id, job.uploader_id, content,
+          `[${embeddings[index].join(',')}]`, `chunk ${offset + index + 1}`,
+        )
+        return `($${first},$${first + 1},$${first + 2},$${first + 3},$${first + 4},$${first + 5}::vector,$${first + 6})`
+      })
+      const jobIdParameter = values.length + 1
+      const countParameter = values.length + 2
+      await client.query(
+        `WITH inserted AS (
+           INSERT INTO chunks (id,file_id,unit_id,owner_id,content,embedding,source_location)
+           VALUES ${tuples.join(',')}
+           RETURNING id
+         )
+         UPDATE ingestion_jobs SET updated_at=now()
+         WHERE id=$${jobIdParameter} AND (SELECT count(*) FROM inserted)=$${countParameter}`,
+        [...values, job.job_id, batch.length],
+      )
       if (offset === 0 || offset + batchSize >= chunks.length || offset % (batchSize * 20) === 0) {
         console.log('Ingestion embedding progress:', { fileId: job.id, embedded: Math.min(offset + batch.length, chunks.length), total: chunks.length })
       }
@@ -93,6 +98,9 @@ async function processQueue() {
 
 const timer = setInterval(processQueue, 2000)
 timer.unref()
+void warmEmbeddingModel()
+  .then(() => console.log('Local embedding model ready'))
+  .catch((error) => console.error('Local embedding model prewarm failed:', error.message))
 processQueue()
 
 export function stopWorker() {

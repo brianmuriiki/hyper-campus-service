@@ -21,6 +21,10 @@ async function getExtractor() {
   return extractorPromise
 }
 
+export async function warmEmbeddingModel() {
+  await getExtractor()
+}
+
 export async function embedTexts(texts, taskType = 'retrieval.passage') {
   if (!Array.isArray(texts) || texts.some((text) => typeof text !== 'string')) {
     throw new TypeError('Embedding input must be an array of strings')
